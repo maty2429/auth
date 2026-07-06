@@ -48,7 +48,7 @@ type RefreshTokenInfo struct {
 	UserID    uuid.UUID
 	FamilyID  uuid.UUID
 	// TokenRaw es el valor aleatorio plano — se envía al cliente y NUNCA se persiste.
-	TokenRaw  string
+	TokenRaw string
 	// TokenHash es SHA-256 del TokenRaw — esto es lo que va a la base de datos.
 	TokenHash string
 	ExpiresAt time.Time

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"time"
 )
 
 // Config agrupa toda la configuración del servicio leída desde variables de entorno.
@@ -20,6 +21,12 @@ type Config struct {
 
 	// PostgreSQL
 	DatabaseURL string
+
+	// PostgreSQL — pool de conexiones (pgxpool)
+	DBPoolMaxConns        int32
+	DBPoolMinConns        int32
+	DBPoolMaxConnLifetime time.Duration
+	DBPoolMaxConnIdleTime time.Duration
 
 	// Redis
 	RedisAddr     string
@@ -51,6 +58,11 @@ func Load() Config {
 		HTTPPort: envOrDefault("HTTP_PORT", "8080"),
 
 		DatabaseURL: mustEnv("DATABASE_URL"),
+
+		DBPoolMaxConns:        int32(envInt("DB_POOL_MAX_CONNS", 20)),
+		DBPoolMinConns:        int32(envInt("DB_POOL_MIN_CONNS", 2)),
+		DBPoolMaxConnLifetime: envDuration("DB_POOL_MAX_CONN_LIFETIME", 30*time.Minute),
+		DBPoolMaxConnIdleTime: envDuration("DB_POOL_MAX_CONN_IDLE_TIME", 5*time.Minute),
 
 		RedisAddr:     mustEnv("REDIS_ADDR"),
 		RedisPassword: os.Getenv("REDIS_PASSWORD"),
@@ -104,6 +116,20 @@ func envOrDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// envDuration devuelve la variable de entorno como duración Go ("30m", "1h") o el valor por defecto.
+func envDuration(key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		slog.Warn(fmt.Sprintf("variable %s no es una duración válida, usando %s", key, def))
+		return def
+	}
+	return d
 }
 
 // envInt devuelve la variable de entorno como entero o el valor por defecto.

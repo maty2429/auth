@@ -1,18 +1,38 @@
+# VCS e IDE
 .git
 .gitignore
 .idea
+.vscode
+.agents
+.claude
+
+# Secretos y config local — NUNCA dentro de la imagen
 .env
-.env.example
+.env.*
+certs/
+*.pem
+
+# Infraestructura y tooling de desarrollo (no se compilan en el binario)
 docker-compose.yml
+Dockerfile
+.dockerignore
 Makefile
 sqlc.yaml
 queries/
 migrations/
-auth-service-diseno-final.md
-auth-service-stack-completo.md
-auth-service-schema.sql
-certs/
+scripts/
+
+# Documentación
+*.md
+
+# Binarios y artefactos
 *.exe
 main
+auth-service
 dist/
 tmp/
+vendor/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -13,19 +13,19 @@ var (
 	ErrAccountDisabled    = errors.New("account disabled")
 
 	// Contraseña
-	ErrPasswordChangeRequired  = errors.New("password change required")
-	ErrPasswordExpired         = errors.New("temporary password expired")
-	ErrWeakPassword            = errors.New("password does not meet requirements")
+	ErrPasswordChangeRequired = errors.New("password change required")
+	ErrPasswordExpired        = errors.New("temporary password expired")
+	ErrWeakPassword           = errors.New("password does not meet requirements")
 
 	// Tokens
-	ErrTokenReused    = errors.New("refresh token reuse detected")
-	ErrTokenExpired   = errors.New("token expired")
-	ErrTokenInvalid   = errors.New("token invalid")
-	ErrTokenRevoked   = errors.New("token revoked")
+	ErrTokenReused  = errors.New("refresh token reuse detected")
+	ErrTokenExpired = errors.New("token expired")
+	ErrTokenInvalid = errors.New("token invalid")
+	ErrTokenRevoked = errors.New("token revoked")
 
 	// Autorización
-	ErrAccessDenied    = errors.New("access denied")
-	ErrNotFound        = errors.New("resource not found")
+	ErrAccessDenied = errors.New("access denied")
+	ErrNotFound     = errors.New("resource not found")
 
 	// Negocio
 	ErrEmailAlreadyExists = errors.New("email already exists")

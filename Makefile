@@ -12,7 +12,7 @@ BINARY     = auth-service
 MAIN       = ./cmd/authservice
 MIGRATIONS = ./migrations
 
-.PHONY: help tidy generate migrate-up migrate-down run build test test-race test-integration lint keys compose-up compose-down docker-build docker-run docker-stop
+.PHONY: help tidy generate generate-check migrate-up migrate-down run build fmt fmt-check vet lint lint-basic check-basic check check-ci test test-cover test-race test-integration keys compose-up compose-down docker-build docker-run docker-stop
 
 # ──────────────────────────────────────────────
 # Ayuda (target por defecto)
@@ -27,10 +27,17 @@ help:
 	@echo "  make migrate-down  revierte la última migración"
 	@echo "  make run           go run ./cmd/authservice (con .env cargado)"
 	@echo "  make build         compila el binario"
+	@echo "  make fmt           formatea el código Go"
+	@echo "  make fmt-check     verifica formato Go sin modificar archivos"
+	@echo "  make vet           go vet ./..."
+	@echo "  make lint-basic    fmt-check + vet + test"
+	@echo "  make lint          golangci-lint run ./..."
+	@echo "  make check-basic   revisión local sin herramientas externas"
+	@echo "  make check         revisión completa local"
+	@echo "  make check-ci      revisión completa para CI"
 	@echo "  make test          go test ./..."
 	@echo "  make test-race     go test -race ./... (requiere CGO/gcc)"
 	@echo "  make test-integration  tests Postgres/Redis con Docker Compose"
-	@echo "  make lint          golangci-lint run"
 	@echo "  make keys          genera par RSA dev en certs/"
 	@echo "  make compose-up    levanta Postgres/Redis locales"
 	@echo "  make compose-down  detiene Postgres/Redis locales"
@@ -79,6 +86,15 @@ run:
 build:
 	go build -o $(BINARY) $(MAIN)
 
+fmt:
+	gofmt -w cmd internal scripts
+
+fmt-check:
+	@test -z "$$(gofmt -l cmd internal scripts)" || (echo "Archivos sin gofmt:" && gofmt -l cmd internal scripts && exit 1)
+
+vet:
+	go vet ./...
+
 # ──────────────────────────────────────────────
 # Tests
 # ──────────────────────────────────────────────
@@ -100,10 +116,21 @@ test-integration: compose-up
 	AUTH_TEST_DATABASE_URL="$(AUTH_TEST_DATABASE_URL)" AUTH_TEST_REDIS_ADDR="$(AUTH_TEST_REDIS_ADDR)" AUTH_TEST_REDIS_PASSWORD="$(AUTH_TEST_REDIS_PASSWORD)" AUTH_TEST_REDIS_DB="$(AUTH_TEST_REDIS_DB)" go test -tags=integration -count=1 ./internal/integration
 
 # ──────────────────────────────────────────────
-# Lint (requiere golangci-lint)
+# Lint y checks
 # ──────────────────────────────────────────────
+lint-basic: fmt-check vet test
+
 lint:
 	golangci-lint run ./...
+
+deps-check:
+	go mod verify
+
+check-basic: deps-check fmt-check vet test
+
+check: check-basic lint
+
+check-ci: generate-check fmt-check vet lint test
 
 # ──────────────────────────────────────────────
 # Claves RSA dev

@@ -1,12 +1,13 @@
+# syntax=docker/dockerfile:1
+
 # =============================================================================
 # Etapa 1: Compilación
 # Usamos golang:alpine porque aquí necesitamos las herramientas de compilación.
 # =============================================================================
 FROM golang:1.26.4-alpine AS builder
 
-# git puede ser requerido por dependencias de Go al hacer go mod download.
 # ca-certificates se copia a la imagen final para conexiones TLS/HTTPS.
-RUN apk add --no-cache git ca-certificates
+RUN apk add --no-cache ca-certificates
 
 # Define el directorio de trabajo dentro del contenedor.
 WORKDIR /app
@@ -18,26 +19,34 @@ WORKDIR /app
 COPY go.mod go.sum ./
 
 # Descarga los módulos definidos en go.mod/go.sum.
-RUN go mod download
+# El cache mount persiste el módulo cache entre builds (BuildKit).
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 # Copia el resto del código fuente (ya filtrado por .dockerignore).
 COPY . .
 
-# Ejecuta todos los tests ANTES de compilar.
+# Ejecuta los tests unitarios ANTES de compilar.
 # Si algún test falla, el build se detiene aquí y la imagen NO se crea.
-# Nota: los tests que usan SQLite (solo en _test.go) se ejecutan aquí
-# pero el binario final no incluye SQLite, ya que go build ignora _test.go.
-# -count=1 deshabilita el caché de tests para garantizar ejecución fresca.
-RUN go test -count=1 ./...
+# Los tests de integración están tras el build tag "integration" y NO corren
+# aquí (necesitan Postgres/Redis reales; se corren con make test-integration).
+# -count=1 deshabilita el caché de resultados para garantizar ejecución fresca.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go test -count=1 ./...
 
 # Compila la aplicación y genera el ejecutable /app/main.
-# CGO_ENABLED=0  → binario completamente estático (necesario para distroless/static).
-# GOOS=linux     → target Linux.
-# GOARCH=amd64   → arquitectura x86-64.
-# -buildvcs=false → evita leer metadata de Git durante el build.
+# CGO_ENABLED=0  → binario completamente estático (necesario para scratch).
+# TARGETOS/TARGETARCH → los inyecta BuildKit; permite multi-arch (amd64/arm64)
+#                       con docker buildx sin tocar el Dockerfile.
+# -buildvcs=false → evita leer metadata de Git durante el build (.git no se copia).
 # -ldflags="-w -s" → elimina tablas de debug y símbolos → binario más pequeño.
 # -trimpath      → elimina rutas absolutas del host del binario → más pequeño y reproducible.
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -buildvcs=false \
     -trimpath \
     -ldflags="-w -s" \
@@ -72,4 +81,6 @@ USER 65532:65532
 EXPOSE 8080
 
 # Comando que se ejecuta al iniciar el contenedor.
+# Nota: scratch no tiene shell ni curl — el healthcheck debe definirse fuera
+# (docker-compose / Kubernetes probes contra un endpoint HTTP del servicio).
 ENTRYPOINT ["/main"]
