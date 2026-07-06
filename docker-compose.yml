@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: auth-postgres
+    environment:
+      POSTGRES_USER: auth_user
+      POSTGRES_PASSWORD: auth_password_dev
+      POSTGRES_DB: auth_db
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth_user -d auth_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - auth_postgres_data:/var/lib/postgresql/data
+
+  postgres-test:
+    image: postgres:16-alpine
+    container_name: auth-postgres-test
+    environment:
+      POSTGRES_USER: auth_test_user
+      POSTGRES_PASSWORD: auth_test_password
+      POSTGRES_DB: auth_test_db
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth_test_user -d auth_test_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: auth-redis
+    command: ["redis-server", "--requirepass", "redis_password_dev"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "redis_password_dev", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  auth_postgres_data:

@@ -1,0 +1,22 @@
+# Binarios y build
+/auth-service
+*.exe
+
+# Env
+.env
+
+# Claves RSA (nunca en el repo)
+certs/
+
+# Go
+vendor/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

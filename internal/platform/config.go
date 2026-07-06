@@ -1,0 +1,121 @@
+// Package platform contiene la infraestructura técnica del servicio:
+// configuración, conexiones a base de datos, Redis, claves RSA y correo.
+package platform
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+)
+
+// Config agrupa toda la configuración del servicio leída desde variables de entorno.
+// mustEnv() hace panic si falta una variable crítica (fail-closed).
+type Config struct {
+	// Entorno
+	Env string // "development" | "production"
+
+	// HTTP
+	HTTPPort string
+
+	// PostgreSQL
+	DatabaseURL string
+
+	// Redis
+	RedisAddr     string
+	RedisPassword string
+	RedisDB       int
+
+	// JWT / RSA
+	JWTPrivateKeyPath  string
+	JWTPublicKeyPath   string
+	AccessTokenTTLSecs int
+
+	// Modo contraseña temporal
+	TempPasswordMode string // "SECURE_RANDOM" | "DEV_FIXED"
+
+	// Correo
+	MailerFrom string
+	SMTPHost   string
+	SMTPPort   int
+	SMTPUser   string
+	SMTPPass   string
+}
+
+// Load lee todas las variables de entorno y devuelve un Config.
+// Llama a os.Exit(1) si alguna variable crítica falta o si la combinación
+// APP_ENV=production + AUTH_TEMP_PASSWORD_MODE=DEV_FIXED se detecta (fail-closed).
+func Load() Config {
+	cfg := Config{
+		Env:      envOrDefault("APP_ENV", "development"),
+		HTTPPort: envOrDefault("HTTP_PORT", "8080"),
+
+		DatabaseURL: mustEnv("DATABASE_URL"),
+
+		RedisAddr:     mustEnv("REDIS_ADDR"),
+		RedisPassword: os.Getenv("REDIS_PASSWORD"),
+		RedisDB:       envInt("REDIS_DB", 0),
+
+		JWTPrivateKeyPath:  mustEnv("JWT_PRIVATE_KEY_PATH"),
+		JWTPublicKeyPath:   mustEnv("JWT_PUBLIC_KEY_PATH"),
+		AccessTokenTTLSecs: envInt("ACCESS_TOKEN_TTL_SECONDS", 900),
+
+		TempPasswordMode: resolveTempPasswordMode(),
+
+		MailerFrom: envOrDefault("MAILER_FROM", "no-reply@localhost"),
+		SMTPHost:   os.Getenv("SMTP_HOST"),
+		SMTPPort:   envInt("SMTP_PORT", 587),
+		SMTPUser:   os.Getenv("SMTP_USER"),
+		SMTPPass:   os.Getenv("SMTP_PASS"),
+	}
+
+	// Fail-closed: no arrancar en producción con modo DEV_FIXED.
+	if cfg.Env == "production" && cfg.TempPasswordMode == "DEV_FIXED" {
+		slog.Error("fail-closed: AUTH_TEMP_PASSWORD_MODE=DEV_FIXED está prohibido en producción")
+		os.Exit(1)
+	}
+
+	return cfg
+}
+
+// resolveTempPasswordMode implementa la lógica fail-closed del modo de contraseña temporal.
+// Si el valor no existe, está vacío, o no es reconocido → SECURE_RANDOM.
+func resolveTempPasswordMode() string {
+	mode := os.Getenv("AUTH_TEMP_PASSWORD_MODE")
+	if mode == "DEV_FIXED" {
+		return "DEV_FIXED"
+	}
+	return "SECURE_RANDOM"
+}
+
+// mustEnv devuelve el valor de la variable de entorno o termina el proceso si está vacía.
+func mustEnv(key string) string {
+	v := os.Getenv(key)
+	if v == "" {
+		slog.Error("variable de entorno requerida no definida", "key", key)
+		os.Exit(1)
+	}
+	return v
+}
+
+// envOrDefault devuelve la variable de entorno o el valor por defecto si está vacía.
+func envOrDefault(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// envInt devuelve la variable de entorno como entero o el valor por defecto.
+func envInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		slog.Warn(fmt.Sprintf("variable %s no es un entero válido, usando %d", key, def))
+		return def
+	}
+	return n
+}
