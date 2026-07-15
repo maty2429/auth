@@ -27,6 +27,21 @@ func TestVerifyAccessTokenForAudience(t *testing.T) {
 	}
 }
 
+func TestAdminTokenCarriesOnlyGlobalRole(t *testing.T) {
+	tokenSvc := NewTokenService(generateTestKeys(t), 900)
+	tok, err := tokenSvc.IssueAccessToken(context.Background(), AccessTokenParams{UserID: "admin", SessionID: "session", ClientID: "admin_web", GlobalRoles: []int16{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := tokenSvc.VerifyAccessTokenForAudience(tok, "admin_web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claims.GlobalRoles) != 1 || claims.GlobalRoles[0] != 1 || len(claims.Projects) != 0 || claims.ProjectID != nil {
+		t.Fatalf("invalid admin claims: %+v", claims)
+	}
+}
+
 func TestVerifyAccessTokenRejectsMissingKID(t *testing.T) {
 	keys := generateTestKeys(t)
 	tokenSvc := NewTokenService(keys, 900)

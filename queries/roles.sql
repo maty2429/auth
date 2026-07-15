@@ -29,7 +29,8 @@ FROM user_project_roles upr
 JOIN projects p ON p.id = upr.project_id
 JOIN roles r ON r.id = upr.role_id
 WHERE upr.user_id = $1
-  AND upr.status = 'ACTIVE';
+  AND upr.status = 'ACTIVE'
+  AND p.status = 'ACTIVE';
 
 -- name: GetUserRoleInProject :one
 SELECT upr.role_id, r.name AS role_name

@@ -10,7 +10,8 @@ import (
 )
 
 const getClient = `-- name: GetClient :one
-SELECT id, client_type, project_id, allowed_redirect_uris, status, created_at
+SELECT id, client_type, project_id, allowed_redirect_uris, status, created_at,
+       display_name, client_secret_hash, required_global_role_id
 FROM clients
 WHERE id = $1
 `
@@ -25,12 +26,16 @@ func (q *Queries) GetClient(ctx context.Context, id string) (Client, error) {
 		&i.AllowedRedirectUris,
 		&i.Status,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.ClientSecretHash,
+		&i.RequiredGlobalRoleID,
 	)
 	return i, err
 }
 
 const listClients = `-- name: ListClients :many
-SELECT id, client_type, project_id, allowed_redirect_uris, status, created_at
+SELECT id, client_type, project_id, allowed_redirect_uris, status, created_at,
+       display_name, client_secret_hash, required_global_role_id
 FROM clients
 ORDER BY id
 `
@@ -51,6 +56,9 @@ func (q *Queries) ListClients(ctx context.Context) ([]Client, error) {
 			&i.AllowedRedirectUris,
 			&i.Status,
 			&i.CreatedAt,
+			&i.DisplayName,
+			&i.ClientSecretHash,
+			&i.RequiredGlobalRoleID,
 		); err != nil {
 			return nil, err
 		}

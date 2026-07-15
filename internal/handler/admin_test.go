@@ -23,12 +23,19 @@ func TestAdminPolicyProjectScoped(t *testing.T) {
 
 func TestAdminPolicySuperAdminGlobal(t *testing.T) {
 	claims := &domain.AccessTokenClaims{
-		Projects: []domain.TokenProject{{ProjectID: 20, RoleID: 1}},
+		GlobalRoles: []int16{1},
 	}
 	if !isSuperAdmin(claims) {
 		t.Fatal("role 1 should be super admin")
 	}
 	if !canAdminProject(claims, 10) {
 		t.Fatal("super admin should administer every project")
+	}
+}
+
+func TestProjectSuperAdminIsNotPlatformAdmin(t *testing.T) {
+	claims := &domain.AccessTokenClaims{Projects: []domain.TokenProject{{ProjectID: 20, RoleID: 1}}}
+	if isSuperAdmin(claims) {
+		t.Fatal("project role 1 must not grant platform administration")
 	}
 }

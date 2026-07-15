@@ -57,6 +57,9 @@ func (m *mockLoginStore) GetClient(_ context.Context, id string) (db.Client, err
 	return db.Client{ID: id, ClientType: "mobile", Status: "ACTIVE"}, nil
 }
 func (m *mockLoginStore) GetUserByID(_ context.Context, _ pgtype.UUID) (db.User, error) {
+	if !m.userByID.ID.Valid && m.userByEmail.ID.Valid {
+		return db.User{ID: m.userByEmail.ID, Email: m.userByEmail.Email, Name: m.userByEmail.Name, Status: m.userByEmail.Status}, m.userByIDErr
+	}
 	return m.userByID, m.userByIDErr
 }
 func (m *mockLoginStore) CreateSession(_ context.Context, _ db.CreateSessionParams) (db.Session, error) {
@@ -178,6 +181,10 @@ func TestLogin_Success(t *testing.T) {
 	}
 	if len(result.Projects) != 1 {
 		t.Errorf("esperaba 1 proyecto, got %d", len(result.Projects))
+	}
+	claims, verifyErr := svc.tokenSvc.VerifyAccessTokenForAudience(result.AccessToken, "mobile_app")
+	if verifyErr != nil || len(claims.Projects) != 1 || claims.Projects[0].ProjectID != 10 || claims.Projects[0].RoleID != 2 {
+		t.Fatalf("JWT mobile no contiene proyecto/rol: claims=%+v err=%v", claims, verifyErr)
 	}
 }
 

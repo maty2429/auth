@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -136,6 +137,25 @@ func (s *LoginService) Login(ctx context.Context, req LoginRequest) (*LoginResul
 	if req.ClientID == "" {
 		req.ClientID = "mobile_app"
 	}
+	user, authErr := s.Authenticate(ctx, req.Email, req.Password)
+	if errors.Is(authErr, domain.ErrPasswordChangeRequired) && user != nil {
+		limited, tokenErr := s.tokenSvc.IssueLimitedToken(ctx, pgUUIDToString(user.ID), "")
+		if tokenErr != nil {
+			return nil, tokenErr
+		}
+		return &LoginResult{PasswordChangeRequired: true, AccessToken: limited, UserID: pgUUIDToString(user.ID), Email: user.Email, Name: user.Name, Status: user.Status, ClientID: req.ClientID}, authErr
+	}
+	if authErr != nil {
+		return nil, authErr
+	}
+	if user != nil {
+		return s.issueForUser(ctx, user.ID, req, false)
+	}
+
+	// Defensive fallback for custom stores that violate Authenticate's contract.
+	if req.ClientID == "" {
+		req.ClientID = "mobile_app"
+	}
 	client, err := s.store.GetClient(ctx, req.ClientID)
 	if err != nil || client.Status != "ACTIVE" {
 		return nil, domain.ErrAccessDenied
@@ -235,17 +255,29 @@ func (s *LoginService) Login(ctx context.Context, req LoginRequest) (*LoginResul
 
 	var tokenProjectID *int32
 	var tokenRoleID *int16
+	var globalRoles []int16
 	if client.ClientType == "web" && client.ProjectID != nil {
 		for _, r := range roleRows {
 			if r.ProjectID == *client.ProjectID {
-				pid := r.ProjectID
-				rid := r.RoleID
-				tokenProjectID = &pid
-				tokenRoleID = &rid
+				tokenProjectID = new(r.ProjectID)
+				tokenRoleID = new(r.RoleID)
 				break
 			}
 		}
 		if tokenProjectID == nil || tokenRoleID == nil {
+			return nil, domain.ErrAccessDenied
+		}
+		tokenProjects = nil
+	}
+	if client.ClientType == "web" && client.RequiredGlobalRoleID != nil {
+		globalStore, ok := s.store.(interface {
+			GetUserGlobalRoleIDs(context.Context, pgtype.UUID) ([]int16, error)
+		})
+		if !ok {
+			return nil, domain.ErrAccessDenied
+		}
+		globalRoles, err = globalStore.GetUserGlobalRoleIDs(ctx, userRow.ID)
+		if err != nil || !containsRole(globalRoles, *client.RequiredGlobalRoleID) {
 			return nil, domain.ErrAccessDenied
 		}
 		tokenProjects = nil
@@ -304,12 +336,13 @@ func (s *LoginService) Login(ctx context.Context, req LoginRequest) (*LoginResul
 
 	// 7. Emitir access token JWT RS256
 	accessToken, err := s.tokenSvc.IssueAccessToken(ctx, AccessTokenParams{
-		UserID:    pgUUIDToString(userRow.ID),
-		SessionID: pgUUIDToString(session.ID),
-		ClientID:  req.ClientID,
-		Projects:  tokenProjects,
-		ProjectID: tokenProjectID,
-		RoleID:    tokenRoleID,
+		UserID:      pgUUIDToString(userRow.ID),
+		SessionID:   pgUUIDToString(session.ID),
+		ClientID:    req.ClientID,
+		Projects:    tokenProjects,
+		ProjectID:   tokenProjectID,
+		RoleID:      tokenRoleID,
+		GlobalRoles: globalRoles,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("emitir access token: %w", err)
@@ -336,6 +369,180 @@ func (s *LoginService) Login(ctx context.Context, req LoginRequest) (*LoginResul
 		ClientID:     client.ID,
 		ClientType:   client.ClientType,
 	}, nil
+}
+
+// Authenticate validates credentials and policy without creating sessions.
+func (s *LoginService) Authenticate(ctx context.Context, email, password string) (*db.GetUserByEmailRow, error) {
+	user, err := s.store.GetUserByEmail(ctx, strings.ToLower(strings.TrimSpace(email)))
+	if err != nil {
+		_ = verifyArgon2id(password, dummyArgon2idHash)
+		return nil, domain.ErrInvalidCredentials
+	}
+	if sec, secErr := s.store.GetUserSecurityState(ctx, user.ID); secErr == nil && sec.LockedUntil.Valid && sec.LockedUntil.Time.After(time.Now()) {
+		return &user, domain.ErrAccountLocked
+	}
+	if !verifyArgon2id(password, user.PasswordHash) {
+		_ = s.store.IncrementFailedLogin(ctx, user.ID)
+		if sec, secErr := s.store.GetUserSecurityState(ctx, user.ID); secErr == nil && sec.FailedLoginCount >= 5 {
+			duration := 15 * time.Minute
+			if sec.FailedLoginCount == 6 {
+				duration = 30 * time.Minute
+			} else if sec.FailedLoginCount >= 7 {
+				duration = time.Hour
+			}
+			_ = s.store.SetLockedUntil(ctx, db.SetLockedUntilParams{UserID: user.ID, LockedUntil: pgtype.Timestamptz{Time: time.Now().Add(duration), Valid: true}})
+		}
+		return &user, domain.ErrInvalidCredentials
+	}
+	switch user.Status {
+	case string(domain.StatusDisabled):
+		return &user, domain.ErrAccountDisabled
+	case string(domain.StatusLocked):
+		return &user, domain.ErrAccountLocked
+	case string(domain.StatusPendingPasswordChange):
+		if user.TemporaryPasswordExpiresAt.Valid && user.TemporaryPasswordExpiresAt.Time.Before(time.Now()) {
+			return &user, domain.ErrPasswordExpired
+		}
+		return &user, domain.ErrPasswordChangeRequired
+	case string(domain.StatusActive):
+		return &user, nil
+	default:
+		return &user, domain.ErrAccountDisabled
+	}
+}
+
+func containsRole(roles []int16, wanted int16) bool {
+	for _, role := range roles {
+		if role == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+// IssueForUser crea una sesión y tokens para un usuario ya autenticado por una
+// sesión SSO. Siempre vuelve a comprobar el cliente y sus permisos actuales.
+func (s *LoginService) CheckWebAccess(ctx context.Context, userID pgtype.UUID, clientID string) error {
+	client, err := s.store.GetClient(ctx, clientID)
+	if err != nil || client.Status != "ACTIVE" || client.ClientType != "web" {
+		return domain.ErrAccessDenied
+	}
+	user, err := s.store.GetUserByID(ctx, userID)
+	if err != nil || user.Status != string(domain.StatusActive) {
+		return domain.ErrAccessDenied
+	}
+	if client.ProjectID != nil {
+		roles, roleErr := s.store.GetUserProjectRoles(ctx, userID)
+		if roleErr != nil {
+			return roleErr
+		}
+		for _, role := range roles {
+			if role.ProjectID == *client.ProjectID {
+				return nil
+			}
+		}
+		return domain.ErrAccessDenied
+	}
+	if client.RequiredGlobalRoleID != nil {
+		globalStore, ok := s.store.(interface {
+			GetUserGlobalRoleIDs(context.Context, pgtype.UUID) ([]int16, error)
+		})
+		if !ok {
+			return domain.ErrAccessDenied
+		}
+		roles, roleErr := globalStore.GetUserGlobalRoleIDs(ctx, userID)
+		if roleErr == nil && containsRole(roles, *client.RequiredGlobalRoleID) {
+			return nil
+		}
+	}
+	return domain.ErrAccessDenied
+}
+
+func (s *LoginService) IssueForUser(ctx context.Context, userID pgtype.UUID, req LoginRequest) (*LoginResult, error) {
+	return s.issueForUser(ctx, userID, req, true)
+}
+
+func (s *LoginService) issueForUser(ctx context.Context, userID pgtype.UUID, req LoginRequest, webOnly bool) (*LoginResult, error) {
+	client, err := s.store.GetClient(ctx, req.ClientID)
+	if err != nil || client.Status != "ACTIVE" || (webOnly && client.ClientType != "web") {
+		return nil, domain.ErrAccessDenied
+	}
+	user, err := s.store.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, domain.ErrUserNotFound
+	}
+	if user.Status != string(domain.StatusActive) {
+		return nil, domain.ErrAccountDisabled
+	}
+	roleRows, err := s.store.GetUserProjectRoles(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("obtener roles: %w", err)
+	}
+	projects := make([]ProjectRole, len(roleRows))
+	tokenProjects := make([]domain.TokenProject, len(roleRows))
+	for i, r := range roleRows {
+		projects[i] = ProjectRole{ProjectID: r.ProjectID, ProjectSlug: r.ProjectSlug, ProjectName: r.ProjectName, RoleID: r.RoleID, RoleName: r.RoleName}
+		tokenProjects[i] = domain.TokenProject{ProjectID: r.ProjectID, RoleID: r.RoleID}
+	}
+	var projectID *int32
+	var roleID *int16
+	var globalRoles []int16
+	if client.ProjectID != nil {
+		for index, r := range roleRows {
+			if r.ProjectID == *client.ProjectID {
+				projectID = new(r.ProjectID)
+				roleID = new(r.RoleID)
+				projects = []ProjectRole{projects[index]}
+				break
+			}
+		}
+		if projectID == nil {
+			return nil, domain.ErrAccessDenied
+		}
+		tokenProjects = nil
+	} else if client.RequiredGlobalRoleID != nil {
+		globalStore, ok := s.store.(interface {
+			GetUserGlobalRoleIDs(context.Context, pgtype.UUID) ([]int16, error)
+		})
+		if !ok {
+			return nil, domain.ErrAccessDenied
+		}
+		globalRoles, err = globalStore.GetUserGlobalRoleIDs(ctx, userID)
+		if err != nil || !containsRole(globalRoles, *client.RequiredGlobalRoleID) {
+			return nil, domain.ErrAccessDenied
+		}
+		tokenProjects = nil
+		projects = nil
+	} else if client.ClientType != "mobile" {
+		return nil, domain.ErrAccessDenied
+	}
+
+	sessionTTL := 7 * 24 * time.Hour
+	if client.ClientType == "web" {
+		sessionTTL = 24 * time.Hour
+	}
+	session, err := s.store.CreateSession(ctx, db.CreateSessionParams{UserID: userID, ClientID: client.ID, DeviceID: req.DeviceID, DeviceName: req.DeviceName, Platform: req.Platform, IpHash: req.IPHash, UserAgentHash: req.UserAgentHash, ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(sessionTTL), Valid: true}})
+	if err != nil {
+		return nil, fmt.Errorf("crear sesión: %w", err)
+	}
+	sessionID, _ := uuid.FromBytes(session.ID.Bytes[:])
+	userUUID, _ := uuid.FromBytes(userID.Bytes[:])
+	rtInfo, err := s.tokenSvc.IssueRefreshToken(sessionID, userUUID, sessionTTL)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.store.CreateRefreshToken(ctx, db.CreateRefreshTokenParams{SessionID: session.ID, UserID: userID, FamilyID: pgtype.UUID{Bytes: rtInfo.FamilyID, Valid: true}, TokenHash: rtInfo.TokenHash, ExpiresAt: pgtype.Timestamptz{Time: rtInfo.ExpiresAt, Valid: true}})
+	if err != nil {
+		return nil, fmt.Errorf("persistir refresh token: %w", err)
+	}
+	access, err := s.tokenSvc.IssueAccessToken(ctx, AccessTokenParams{UserID: pgUUIDToString(userID), SessionID: pgUUIDToString(session.ID), ClientID: client.ID, Projects: tokenProjects, ProjectID: projectID, RoleID: roleID, GlobalRoles: globalRoles})
+	if err != nil {
+		return nil, err
+	}
+	_ = s.store.CreateUserSecurityState(ctx, userID)
+	_ = s.store.ResetFailedLogin(ctx, userID)
+	_ = s.store.InsertSecurityEvent(ctx, db.InsertSecurityEventParams{EventType: "LOGIN_SUCCESS", UserID: userID, SessionID: session.ID})
+	return &LoginResult{AccessToken: access, RefreshToken: rtInfo.TokenRaw, ExpiresIn: int(s.tokenSvc.accessTokenTTL.Seconds()), UserID: pgUUIDToString(userID), Email: user.Email, Name: user.Name, Status: user.Status, Projects: projects, ClientID: client.ID, ClientType: client.ClientType}, nil
 }
 
 // ─────────────────────────────────────────────
@@ -376,6 +583,11 @@ func (s *LoginService) LogoutAll(ctx context.Context, userIDStr string) error {
 	}
 	if err := s.store.RevokeAllUserSessions(ctx, pgUID); err != nil {
 		return fmt.Errorf("revocar sesiones: %w", err)
+	}
+	if ssoStore, ok := s.store.(interface {
+		RevokeAllBrowserSSOSessions(context.Context, pgtype.UUID) error
+	}); ok {
+		_ = ssoStore.RevokeAllBrowserSSOSessions(ctx, pgUID)
 	}
 	if s.rdb != nil {
 		invalidKey := s.rdbKeys.UserInvalidated(userIDStr)

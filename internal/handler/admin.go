@@ -50,11 +50,8 @@ func checkAdmin(w http.ResponseWriter, r *http.Request) *domain.AccessTokenClaim
 }
 
 func isSuperAdmin(claims *domain.AccessTokenClaims) bool {
-	if claims.RoleID != nil && *claims.RoleID == 1 {
-		return true
-	}
-	for _, p := range claims.Projects {
-		if p.RoleID == 1 {
+	for _, roleID := range claims.GlobalRoles {
+		if roleID == 1 {
 			return true
 		}
 	}

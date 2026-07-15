@@ -14,6 +14,7 @@ import (
 	"auth-service/internal/platform"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -79,7 +80,12 @@ func (s *AdminService) withTx(ctx context.Context, fn func(adminStore) error) er
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func(tx pgx.Tx, ctx context.Context) {
+		err := tx.Rollback(ctx)
+		if err != nil {
+
+		}
+	}(tx, ctx)
 	if err := fn(queries.WithTx(tx)); err != nil {
 		return err
 	}
@@ -275,6 +281,7 @@ func (s *AdminService) DisableUser(ctx context.Context, userIDStr string) error 
 	if err != nil {
 		return err
 	}
+	if ssoStore, ok := s.store.(interface{ RevokeAllBrowserSSOSessions(context.Context, pgtype.UUID) error }); ok { _ = ssoStore.RevokeAllBrowserSSOSessions(ctx, pgUID) }
 
 	// 3. Invalidar inmediatamente en Redis
 	invalidKey := s.rdbKeys.UserInvalidated(userIDStr)

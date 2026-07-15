@@ -12,7 +12,7 @@ BINARY     = auth-service
 MAIN       = ./cmd/authservice
 MIGRATIONS = ./migrations
 
-.PHONY: help tidy generate generate-check migrate-up migrate-down run build fmt fmt-check vet lint lint-basic check-basic check check-ci test test-cover test-race test-integration keys compose-up compose-down docker-build docker-run docker-stop
+.PHONY: help tidy generate generate-check migrate-up migrate-down migrate-status migrate-baseline seed-dev dev-setup run build fmt fmt-check vet lint lint-basic check-basic check check-ci test test-cover test-race test-integration keys compose-up compose-down docker-build docker-run docker-stop
 
 # ──────────────────────────────────────────────
 # Ayuda (target por defecto)
@@ -25,6 +25,10 @@ help:
 	@echo "  make generate      sqlc generate (requiere sqlc instalado)"
 	@echo "  make migrate-up    aplica migraciones pendientes"
 	@echo "  make migrate-down  revierte la última migración"
+	@echo "  make migrate-status muestra el estado de migraciones"
+	@echo "  make migrate-baseline adopta una BD dev creada manualmente"
+	@echo "  make seed-dev      crea/restablece el superadmin de prueba"
+	@echo "  make dev-setup     levanta dependencias + migra + seed"
 	@echo "  make run           go run ./cmd/authservice (con .env cargado)"
 	@echo "  make build         compila el binario"
 	@echo "  make fmt           formatea el código Go"
@@ -66,22 +70,31 @@ generate-check:
 	git diff --exit-code internal/db/
 
 # ──────────────────────────────────────────────
-# Migraciones (golang-migrate)
+# Migraciones versionadas (comando Go interno, sin herramientas externas)
 # ──────────────────────────────────────────────
 migrate-up:
-	migrate -path $(MIGRATIONS) -database "$(DATABASE_URL)" up
+	@go run ./cmd/migrate -direction up -path $(MIGRATIONS)
 
 migrate-down:
-	migrate -path $(MIGRATIONS) -database "$(DATABASE_URL)" down 1
+	@go run ./cmd/migrate -direction down -path $(MIGRATIONS)
 
 migrate-status:
-	migrate -path $(MIGRATIONS) -database "$(DATABASE_URL)" version
+	@go run ./cmd/migrate -direction status -path $(MIGRATIONS)
+
+migrate-baseline:
+	@go run ./cmd/migrate -direction baseline -path $(MIGRATIONS)
+
+seed-dev:
+	@go run ./cmd/seeddev
+
+dev-setup: compose-up migrate-up seed-dev
+	@echo "✓ Entorno auth de desarrollo listo"
 
 # ──────────────────────────────────────────────
 # Build & Run
 # ──────────────────────────────────────────────
 run:
-	go run $(MAIN)
+	@go run $(MAIN)
 
 build:
 	go build -o $(BINARY) $(MAIN)
@@ -152,12 +165,12 @@ compose-down:
 # Docker (Compilación y Ejecución de la Imagen)
 # ──────────────────────────────────────────────
 docker-build:
-	docker build -t auth-service:latest .
+	docker build -f Dockerfile -t auth-service:latest ..
 	@echo "✓ Imagen Docker compilada (auth-service:latest)"
 
 docker-run:
-	docker run -d -p 8080:8080 --name auth-service auth-service:latest
-	@echo "✓ Contenedor auth-service iniciado en puerto 8080"
+	docker run -d -p 8081:8081 -p 50051:50051 --name auth-service auth-service:latest
+	@echo "✓ Auth iniciado: HTTP legado 8081, gRPC 50051"
 
 docker-stop:
 	docker stop auth-service || true

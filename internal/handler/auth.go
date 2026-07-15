@@ -72,6 +72,16 @@ type passwordChangeResponse struct {
 
 // HandleLogin procesa POST /auth/login.
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	h.handleLogin(w, r, false)
+}
+
+// HandleMobileLogin is the explicit direct-login endpoint for the multiproject
+// mobile client. It never accepts web clients and never writes browser cookies.
+func (h *AuthHandler) HandleMobileLogin(w http.ResponseWriter, r *http.Request) {
+	h.handleLogin(w, r, true)
+}
+
+func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request, mobileOnly bool) {
 	var req loginRequest
 	if !DecodeJSON(w, r, &req) {
 		return
@@ -84,6 +94,10 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ClientID == "" {
 		req.ClientID = "mobile_app"
+	}
+	if mobileOnly && req.ClientID != "mobile_app" {
+		RespondErrorCode(w, http.StatusBadRequest, "INVALID_CLIENT", "el login mobile requiere client_id mobile_app")
+		return
 	}
 
 	ipHash := hashString(r.RemoteAddr)
@@ -123,7 +137,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refreshToken := result.RefreshToken
-	if result.ClientType == "web" {
+	if result.ClientType == "web" && !mobileOnly {
 		setRefreshCookie(w, result.RefreshToken, 24*time.Hour)
 		refreshToken = ""
 	}

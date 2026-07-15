@@ -15,6 +15,7 @@ import (
 	"auth-service/internal/platform"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -74,7 +75,12 @@ func (s *PasswordService) withTx(ctx context.Context, fn func(passwordStore) err
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func(tx pgx.Tx, ctx context.Context) {
+		err := tx.Rollback(ctx)
+		if err != nil {
+
+		}
+	}(tx, ctx)
 	if err := fn(queries.WithTx(tx)); err != nil {
 		return err
 	}
@@ -142,6 +148,7 @@ func (s *PasswordService) ChangePassword(ctx context.Context, userIDStr, oldPass
 	if err != nil {
 		return err
 	}
+	if ssoStore, ok := s.store.(interface{ RevokeAllBrowserSSOSessions(context.Context, pgtype.UUID) error }); ok { _ = ssoStore.RevokeAllBrowserSSOSessions(ctx, pgUID) }
 
 	invalidKey := s.rdbKeys.UserInvalidated(userIDStr)
 	now := time.Now().UnixMilli()
@@ -225,10 +232,8 @@ func (s *PasswordService) ChangePasswordRequired(ctx context.Context, userIDStr,
 	if client.ClientType == "web" && client.ProjectID != nil {
 		for _, r := range roleRows {
 			if r.ProjectID == *client.ProjectID {
-				pid := r.ProjectID
-				rid := r.RoleID
-				tokenProjectID = &pid
-				tokenRoleID = &rid
+				tokenProjectID = new(r.ProjectID)
+				tokenRoleID = new(r.RoleID)
 				break
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"auth-service/internal/platform"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -93,7 +94,12 @@ func (s *RefreshService) withTx(ctx context.Context, fn func(refreshStore) error
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func(tx pgx.Tx, ctx context.Context) {
+		err := tx.Rollback(ctx)
+		if err != nil {
+
+		}
+	}(tx, ctx)
 	if err := fn(queries.WithTx(tx)); err != nil {
 		return err
 	}
@@ -274,17 +280,29 @@ func (s *RefreshService) rotateActiveToken(ctx context.Context, rt db.RefreshTok
 	}
 	var tokenProjectID *int32
 	var tokenRoleID *int16
+	var globalRoles []int16
 	if client.ClientType == "web" && client.ProjectID != nil {
 		for _, r := range roleRows {
 			if r.ProjectID == *client.ProjectID {
-				pid := r.ProjectID
-				rid := r.RoleID
-				tokenProjectID = &pid
-				tokenRoleID = &rid
+				tokenProjectID = new(r.ProjectID)
+				tokenRoleID = new(r.RoleID)
 				break
 			}
 		}
 		if tokenProjectID == nil || tokenRoleID == nil {
+			return nil, domain.ErrAccessDenied
+		}
+		tokenProjects = nil
+	}
+	if client.ClientType == "web" && client.RequiredGlobalRoleID != nil {
+		globalStore, ok := s.store.(interface {
+			GetUserGlobalRoleIDs(context.Context, pgtype.UUID) ([]int16, error)
+		})
+		if !ok {
+			return nil, domain.ErrAccessDenied
+		}
+		globalRoles, err = globalStore.GetUserGlobalRoleIDs(ctx, rt.UserID)
+		if err != nil || !containsRole(globalRoles, *client.RequiredGlobalRoleID) {
 			return nil, domain.ErrAccessDenied
 		}
 		tokenProjects = nil
@@ -345,12 +363,13 @@ func (s *RefreshService) rotateActiveToken(ctx context.Context, rt db.RefreshTok
 
 	// Emitir nuevo access token con los roles actuales
 	newAccessToken, err := s.tokenSvc.IssueAccessToken(ctx, AccessTokenParams{
-		UserID:    userIDStr,
-		SessionID: pgUUIDToString(rt.SessionID),
-		ClientID:  session.ClientID,
-		Projects:  tokenProjects,
-		ProjectID: tokenProjectID,
-		RoleID:    tokenRoleID,
+		UserID:      userIDStr,
+		SessionID:   pgUUIDToString(rt.SessionID),
+		ClientID:    session.ClientID,
+		Projects:    tokenProjects,
+		ProjectID:   tokenProjectID,
+		RoleID:      tokenRoleID,
+		GlobalRoles: globalRoles,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("emitir access token: %w", err)

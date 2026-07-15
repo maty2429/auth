@@ -21,12 +21,15 @@ type AuthSecurityEvent struct {
 }
 
 type Client struct {
-	ID                  string             `json:"id"`
-	ClientType          string             `json:"client_type"`
-	ProjectID           *int32             `json:"project_id"`
-	AllowedRedirectUris []string           `json:"allowed_redirect_uris"`
-	Status              string             `json:"status"`
-	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	ID                   string             `json:"id"`
+	ClientType           string             `json:"client_type"`
+	ProjectID            *int32             `json:"project_id"`
+	AllowedRedirectUris  []string           `json:"allowed_redirect_uris"`
+	Status               string             `json:"status"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	DisplayName          string             `json:"display_name"`
+	ClientSecretHash     *string            `json:"-"`
+	RequiredGlobalRoleID *int16             `json:"required_global_role_id"`
 }
 
 type Credential struct {

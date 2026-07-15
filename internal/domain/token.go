@@ -27,8 +27,9 @@ type AccessTokenClaims struct {
 	Projects []TokenProject `json:"projects,omitempty"`
 
 	// Web: un solo proyecto
-	ProjectID *int32 `json:"project_id,omitempty"`
-	RoleID    *int16 `json:"role_id,omitempty"`
+	ProjectID   *int32  `json:"project_id,omitempty"`
+	RoleID      *int16  `json:"role_id,omitempty"`
+	GlobalRoles []int16 `json:"global_roles,omitempty"`
 
 	// Service Accounts (Fase 6)
 	AllowedActions []string `json:"allowed_actions,omitempty"`

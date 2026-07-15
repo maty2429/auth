@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -12,8 +14,10 @@ import (
 	"time"
 
 	"auth-service/internal/db"
+	"auth-service/internal/grpcserver"
 	"auth-service/internal/handler"
 	"auth-service/internal/middleware"
+	"auth-service/internal/observability"
 	"auth-service/internal/platform"
 	"auth-service/internal/service"
 
@@ -24,7 +28,7 @@ import (
 func main() {
 	// 1. Config + logger estructurado
 	cfg := platform.Load()
-	setupLogger(cfg.Env)
+	slog.SetDefault(observability.NewLogger("auth", cfg.Env))
 
 	slog.Info("arrancando auth-service",
 		"env", cfg.Env,
@@ -37,7 +41,12 @@ func main() {
 	defer pool.Close()
 
 	rdb := platform.NewRedis(cfg)
-	defer rdb.Close()
+	defer func(rdb *redis.Client) {
+		err := rdb.Close()
+		if err != nil {
+
+		}
+	}(rdb)
 
 	// 3. Claves RSA
 	keys := platform.LoadKeys(cfg)
@@ -52,18 +61,22 @@ func main() {
 	// 6. Services
 	tokenSvc := service.NewTokenService(keys, cfg.AccessTokenTTLSecs)
 	loginSvc := service.NewLoginService(queries, tokenSvc, rdb)
+	webAuthSvc := service.NewWebAuthorizationService(queries, loginSvc, rdb, cfg.AuthLoginURL)
 	refreshSvc := service.NewRefreshService(queries, rdb, tokenSvc, pool)
 	passwordSvc := service.NewPasswordService(queries, rdb, tokenSvc, mailer, pool)
 	adminSvc := service.NewAdminService(queries, rdb, tokenSvc, mailer, &cfg, pool)
+	catalogSvc := service.NewCatalogService(pool)
 	saSvc := service.NewServiceAccountService(queries, tokenSvc)
 
 	// 7. Handlers
 	limiter := middleware.NewRateLimiter(rdb)
 	authHandler := handler.NewAuthHandler(loginSvc, tokenSvc, refreshSvc, passwordSvc, saSvc, limiter)
+	webAuthHandler := handler.NewWebAuthorizationHandler(webAuthSvc)
 	adminHandler := handler.NewAdminHandler(adminSvc)
+	catalogHandler := handler.NewCatalogHandler(catalogSvc)
 
 	// 8. Router
-	handlerChain := buildRouter(pool, rdb, jwks, authHandler, adminHandler, tokenSvc)
+	handlerChain := buildRouter(pool, rdb, jwks, authHandler, webAuthHandler, adminHandler, catalogHandler, tokenSvc)
 
 	// 9. Servidor HTTP con graceful shutdown
 	srv := &http.Server{
@@ -73,19 +86,40 @@ func main() {
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
+	grpcSrv, err := grpcserver.New(cfg, handlerChain)
+	if err != nil {
+		slog.Error("no se pudo configurar el servidor gRPC", "error", err)
+		os.Exit(1)
+	}
+	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		slog.Error("no se pudo escuchar en el puerto gRPC", "addr", cfg.GRPCAddr, "error", err)
+		os.Exit(1)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	serverErrors := make(chan error, 2)
 	go func() {
-		slog.Info("servidor HTTP escuchando", "addr", srv.Addr)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("error del servidor HTTP", "error", err)
-			os.Exit(1)
+		slog.Info("servidor HTTP legado escuchando", "addr", srv.Addr, "deprecated", true)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErrors <- fmt.Errorf("servidor HTTP: %w", err)
+		}
+	}()
+	go func() {
+		slog.Info("servidor gRPC escuchando", "addr", cfg.GRPCAddr, "mtls", cfg.Env == "production")
+		if err := grpcSrv.Serve(grpcListener); err != nil {
+			serverErrors <- fmt.Errorf("servidor gRPC: %w", err)
 		}
 	}()
 
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case err := <-serverErrors:
+		slog.Error("servidor finalizó inesperadamente", "error", err)
+		stop()
+	}
 	slog.Info("señal de cierre recibida, apagando...")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -94,12 +128,22 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("error en el graceful shutdown", "error", err)
 	}
+	grpcDone := make(chan struct{})
+	go func() {
+		grpcSrv.GracefulStop()
+		close(grpcDone)
+	}()
+	select {
+	case <-grpcDone:
+	case <-shutdownCtx.Done():
+		grpcSrv.Stop()
+	}
 
 	slog.Info("auth-service apagado correctamente")
 }
 
 // buildRouter construye el ServeMux con todos los endpoints y middleware aplicados.
-func buildRouter(pool *pgxpool.Pool, rdb *redis.Client, jwks platform.JWKS, authHandler *handler.AuthHandler, adminHandler *handler.AdminHandler, tokenSvc *service.TokenService) http.Handler {
+func buildRouter(pool *pgxpool.Pool, rdb *redis.Client, jwks platform.JWKS, authHandler *handler.AuthHandler, webAuthHandler *handler.WebAuthorizationHandler, adminHandler *handler.AdminHandler, catalogHandler *handler.CatalogHandler, tokenSvc *service.TokenService) http.Handler {
 	mux := http.NewServeMux()
 
 	// ── Infraestructura ──────────────────────────────────────────
@@ -108,6 +152,12 @@ func buildRouter(pool *pgxpool.Pool, rdb *redis.Client, jwks platform.JWKS, auth
 
 	// ── Auth ─────────────────────────────────────────────────────
 	mux.HandleFunc("POST /auth/login", authHandler.HandleLogin)
+	mux.HandleFunc("POST /auth/mobile/login", authHandler.HandleMobileLogin)
+	mux.HandleFunc("GET /auth/authorize", webAuthHandler.HandleAuthorize)
+	mux.HandleFunc("GET /auth/authorization-requests/{request_id}", webAuthHandler.HandleGetRequest)
+	mux.HandleFunc("POST /auth/authorization/login", webAuthHandler.HandleLogin)
+	mux.HandleFunc("POST /auth/token", webAuthHandler.HandleToken)
+	mux.HandleFunc("POST /auth/sso/logout", webAuthHandler.HandleLogoutSSO)
 	mux.HandleFunc("POST /auth/refresh", authHandler.HandleRefresh)
 	mux.HandleFunc("POST /auth/logout", authHandler.HandleLogout)
 	mux.HandleFunc("POST /auth/service-token", authHandler.HandleServiceToken)
@@ -190,6 +240,19 @@ func buildRouter(pool *pgxpool.Pool, rdb *redis.Client, jwks platform.JWKS, auth
 		http.HandlerFunc(adminHandler.HandleUpdateServiceAccount),
 		middleware.RequireAuth(tokenSvc, rdb),
 	))
+	mux.Handle("POST /admin/projects", middleware.Chain(http.HandlerFunc(catalogHandler.CreateProject), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("GET /admin/projects", middleware.Chain(http.HandlerFunc(catalogHandler.ListProjects), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("PATCH /admin/projects/{project_id}", middleware.Chain(http.HandlerFunc(catalogHandler.UpdateProject), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("POST /admin/projects/{project_id}/enable", middleware.Chain(http.HandlerFunc(catalogHandler.EnableProject), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("POST /admin/projects/{project_id}/disable", middleware.Chain(http.HandlerFunc(catalogHandler.DisableProject), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("POST /admin/clients", middleware.Chain(http.HandlerFunc(catalogHandler.CreateClient), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("GET /admin/clients", middleware.Chain(http.HandlerFunc(catalogHandler.ListClients), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("PATCH /admin/clients/{client_id}", middleware.Chain(http.HandlerFunc(catalogHandler.UpdateClient), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("POST /admin/clients/{client_id}/enable", middleware.Chain(http.HandlerFunc(catalogHandler.EnableClient), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("POST /admin/clients/{client_id}/disable", middleware.Chain(http.HandlerFunc(catalogHandler.DisableClient), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("POST /admin/clients/{client_id}/rotate-secret", middleware.Chain(http.HandlerFunc(catalogHandler.RotateClientSecret), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("PUT /admin/users/{user_id}/global-roles/{role_id}", middleware.Chain(http.HandlerFunc(catalogHandler.AssignGlobalRole), middleware.RequireAuth(tokenSvc, rdb)))
+	mux.Handle("DELETE /admin/users/{user_id}/global-roles/{role_id}", middleware.Chain(http.HandlerFunc(catalogHandler.RemoveGlobalRole), middleware.RequireAuth(tokenSvc, rdb)))
 
 	// Apply global middleware chain
 	return middleware.Chain(mux, middleware.Recover(), middleware.Logging())
@@ -244,16 +307,4 @@ func jwksHandler(jwks platform.JWKS) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(data)
 	}
-}
-
-// setupLogger configura slog según el entorno.
-func setupLogger(env string) {
-	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
-	var h slog.Handler
-	if env == "production" {
-		h = slog.NewJSONHandler(os.Stdout, opts)
-	} else {
-		h = slog.NewTextHandler(os.Stdout, opts)
-	}
-	slog.SetDefault(slog.New(h))
 }

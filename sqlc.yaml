@@ -1,7 +1,9 @@
 version: "2"
 sql:
   - engine: "postgresql"
-    schema: "migrations/0001_init.up.sql"
+    schema:
+      - "migrations/0001_init.up.sql"
+      - "migrations/0002_web_authorization.up.sql"
     queries: "queries/"
     gen:
       go:

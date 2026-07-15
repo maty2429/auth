@@ -40,6 +40,7 @@ type jwtClaims struct {
 	Projects       []domain.TokenProject `json:"projects,omitempty"`
 	ProjectID      *int32                `json:"project_id,omitempty"`
 	RoleID         *int16                `json:"role_id,omitempty"`
+	GlobalRoles    []int16               `json:"global_roles,omitempty"`
 	AllowedActions []string              `json:"allowed_actions,omitempty"`
 	IsService      bool                  `json:"is_service,omitempty"`
 }
@@ -61,11 +62,12 @@ func (s *TokenService) IssueAccessToken(ctx context.Context, params AccessTokenP
 			IssuedAt:  jwt.NewNumericDate(now),
 			ID:        jti,
 		},
-		SessionID: params.SessionID,
-		ClientID:  params.ClientID,
-		Projects:  params.Projects,
-		ProjectID: params.ProjectID,
-		RoleID:    params.RoleID,
+		SessionID:   params.SessionID,
+		ClientID:    params.ClientID,
+		Projects:    params.Projects,
+		ProjectID:   params.ProjectID,
+		RoleID:      params.RoleID,
+		GlobalRoles: params.GlobalRoles,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
@@ -139,6 +141,7 @@ func (s *TokenService) VerifyAccessToken(tokenString string) (*domain.AccessToke
 		Projects:       c.Projects,
 		ProjectID:      c.ProjectID,
 		RoleID:         c.RoleID,
+		GlobalRoles:    c.GlobalRoles,
 		AllowedActions: c.AllowedActions,
 		IsService:      c.IsService,
 	}
@@ -242,6 +245,7 @@ type AccessTokenParams struct {
 	// Mobile: lista de proyectos
 	Projects []domain.TokenProject
 	// Web: un solo proyecto
-	ProjectID *int32
-	RoleID    *int16
+	ProjectID   *int32
+	RoleID      *int16
+	GlobalRoles []int16
 }

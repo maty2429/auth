@@ -6,7 +6,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"net/url"
 	"os"
 	"strconv"
 	"testing"
@@ -71,6 +74,9 @@ func resetDB(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	if down2, readErr := os.ReadFile("../../migrations/0002_web_authorization.down.sql"); readErr == nil {
+		_, _ = pool.Exec(ctx, string(down2))
+	}
 	down, err := os.ReadFile("../../migrations/0001_init.down.sql")
 	if err != nil {
 		t.Fatalf("leer migración down: %v", err)
@@ -84,6 +90,13 @@ func resetDB(t *testing.T, pool *pgxpool.Pool) {
 	}
 	if _, err := pool.Exec(ctx, string(up)); err != nil {
 		t.Fatalf("aplicar migración up: %v", err)
+	}
+	up2, err := os.ReadFile("../../migrations/0002_web_authorization.up.sql")
+	if err != nil {
+		t.Fatalf("leer migración web auth: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(up2)); err != nil {
+		t.Fatalf("aplicar migración web auth: %v", err)
 	}
 }
 
@@ -109,6 +122,94 @@ func TestMigrationSmoke(t *testing.T) {
 	assertCount(t, pool, ctx, "roles", 6)
 	assertCount(t, pool, ctx, "projects", 2)
 	assertCount(t, pool, ctx, "clients", 4)
+}
+
+func TestWebAuthorizationCodePKCE(t *testing.T) {
+	pool := testPool(t)
+	defer pool.Close()
+	resetDB(t, pool)
+	rdb := testRedis(t)
+	defer rdb.Close()
+	ctx := context.Background()
+	q := db.New(pool)
+	tokenSvc := testTokenService(t)
+	user := createActiveUser(t, ctx, q, "web-flow@example.com")
+	secret := "farmacia-integration-secret"
+	secretHash, err := service.HashPassword(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `UPDATE clients SET client_secret_hash=$1 WHERE id='farmacia_web'`, secretHash); err != nil {
+		t.Fatal(err)
+	}
+	loginSvc := service.NewLoginService(q, tokenSvc, rdb)
+	webSvc := service.NewWebAuthorizationService(q, loginSvc, rdb, "https://login.test/login")
+	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	location, err := webSvc.Begin(ctx, "farmacia_web", "http://localhost:3000/callback", "state-123", challenge, "S256", "", service.LoginRequest{})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	loginURL, _ := url.Parse(location)
+	requestID := loginURL.Query().Get("request_id")
+	if requestID == "" {
+		t.Fatal("missing request_id")
+	}
+	loginResult, err := webSvc.Login(ctx, requestID, "web-flow@example.com", "integration-password-123", service.LoginRequest{})
+	if err != nil || loginResult.SSOToken == "" {
+		t.Fatalf("authorization login: %v", err)
+	}
+	var sessionsBefore int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE user_id=$1`, user.ID).Scan(&sessionsBefore); err != nil {
+		t.Fatal(err)
+	}
+	if sessionsBefore != 0 {
+		t.Fatalf("tokens/session issued before code exchange: %d", sessionsBefore)
+	}
+	callbackURL, _ := url.Parse(loginResult.RedirectTo)
+	code := callbackURL.Query().Get("code")
+	if code == "" || callbackURL.Query().Get("state") != "state-123" {
+		t.Fatalf("invalid callback: %s", loginResult.RedirectTo)
+	}
+	result, err := webSvc.Exchange(ctx, code, "farmacia_web", secret, "http://localhost:3000/callback", verifier)
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	claims, err := tokenSvc.VerifyAccessTokenForAudience(result.AccessToken, "farmacia_web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.ProjectID == nil || *claims.ProjectID != 10 || claims.RoleID == nil || len(claims.Projects) != 0 {
+		t.Fatalf("web claims not scoped: %+v", claims)
+	}
+	if _, err := webSvc.Exchange(ctx, code, "farmacia_web", secret, "http://localhost:3000/callback", verifier); !errors.Is(err, domain.ErrTokenInvalid) {
+		t.Fatalf("reused code accepted: %v", err)
+	}
+
+	bodegaOnly := createActiveUser(t, ctx, q, "bodega-only@example.com")
+	if err := q.RemoveUserProjectRole(ctx, db.RemoveUserProjectRoleParams{UserID: bodegaOnly.ID, ProjectID: 10, RoleID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AssignUserProjectRole(ctx, db.AssignUserProjectRoleParams{UserID: bodegaOnly.ID, ProjectID: 20, RoleID: 6}); err != nil {
+		t.Fatal(err)
+	}
+	deniedLocation, err := webSvc.Begin(ctx, "farmacia_web", "http://localhost:3000/callback", "state-denied", challenge, "S256", "", service.LoginRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedURL, _ := url.Parse(deniedLocation)
+	deniedResult, err := webSvc.Login(ctx, deniedURL.Query().Get("request_id"), "bodega-only@example.com", "integration-password-123", service.LoginRequest{})
+	if !errors.Is(err, domain.ErrAccessDenied) || deniedResult != nil {
+		t.Fatalf("bodega-only user authorized for farmacia: result=%+v err=%v", deniedResult, err)
+	}
+	var deniedSessions int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE user_id=$1`, bodegaOnly.ID).Scan(&deniedSessions); err != nil {
+		t.Fatal(err)
+	}
+	if deniedSessions != 0 {
+		t.Fatalf("denied authorization created sessions: %d", deniedSessions)
+	}
 }
 
 func TestRefreshReuseInvalidatesUser(t *testing.T) {

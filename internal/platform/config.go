@@ -17,7 +17,16 @@ type Config struct {
 	Env string // "development" | "production"
 
 	// HTTP
-	HTTPPort string
+	HTTPPort     string
+	GRPCAddr     string
+	AuthLoginURL string
+
+	// gRPC transport. Production requires mutual TLS and validates the
+	// gateway certificate against GRPCTLSClientSAN.
+	GRPCTLSCertFile  string
+	GRPCTLSKeyFile   string
+	GRPCTLSCAFile    string
+	GRPCTLSClientSAN string
 
 	// PostgreSQL
 	DatabaseURL string
@@ -54,8 +63,10 @@ type Config struct {
 // APP_ENV=production + AUTH_TEMP_PASSWORD_MODE=DEV_FIXED se detecta (fail-closed).
 func Load() Config {
 	cfg := Config{
-		Env:      envOrDefault("APP_ENV", "development"),
-		HTTPPort: envOrDefault("HTTP_PORT", "8080"),
+		Env:          envOrDefault("APP_ENV", "development"),
+		HTTPPort:     envOrDefault("HTTP_PORT", "8081"),
+		GRPCAddr:     envOrDefault("GRPC_ADDR", ":50051"),
+		AuthLoginURL: envOrDefault("AUTH_LOGIN_URL", "http://localhost:3003/login"),
 
 		DatabaseURL: mustEnv("DATABASE_URL"),
 
@@ -79,6 +90,18 @@ func Load() Config {
 		SMTPPort:   envInt("SMTP_PORT", 587),
 		SMTPUser:   os.Getenv("SMTP_USER"),
 		SMTPPass:   os.Getenv("SMTP_PASS"),
+	}
+
+	if cfg.Env == "production" {
+		cfg.GRPCTLSCertFile = mustEnv("GRPC_TLS_CERT_FILE")
+		cfg.GRPCTLSKeyFile = mustEnv("GRPC_TLS_KEY_FILE")
+		cfg.GRPCTLSCAFile = mustEnv("GRPC_TLS_CA_FILE")
+		cfg.GRPCTLSClientSAN = mustEnv("GRPC_TLS_CLIENT_SAN")
+	} else {
+		cfg.GRPCTLSCertFile = os.Getenv("GRPC_TLS_CERT_FILE")
+		cfg.GRPCTLSKeyFile = os.Getenv("GRPC_TLS_KEY_FILE")
+		cfg.GRPCTLSCAFile = os.Getenv("GRPC_TLS_CA_FILE")
+		cfg.GRPCTLSClientSAN = os.Getenv("GRPC_TLS_CLIENT_SAN")
 	}
 
 	// Fail-closed: no arrancar en producción con modo DEV_FIXED.

@@ -86,6 +86,12 @@ func mapError(err error) (int, string, string) {
 
 	case errors.Is(err, domain.ErrUserNotFound):
 		return http.StatusNotFound, "USER_NOT_FOUND", "usuario no encontrado"
+	case errors.Is(err, domain.ErrProjectNotFound):
+		return http.StatusNotFound, "PROJECT_NOT_FOUND", "proyecto no encontrado"
+	case errors.Is(err, domain.ErrRoleNotFound):
+		return http.StatusNotFound, "ROLE_NOT_FOUND", "rol no encontrado"
+	case errors.Is(err, domain.ErrNotFound):
+		return http.StatusNotFound, "NOT_FOUND", "recurso no encontrado"
 
 	case errors.Is(err, domain.ErrEmailAlreadyExists):
 		return http.StatusConflict, "EMAIL_EXISTS", "el email ya está registrado"

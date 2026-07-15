@@ -39,7 +39,7 @@ func (rl *RateLimiter) LimitByIP(limit int, window time.Duration, prefix string)
 	}
 }
 
-// LimitByParam returns a middleware that limits requests by a specific parameter extractor (e.g. email in request body or path value).
+// IsLimitExceeded LimitByParam returns a middleware that limits requests by a specific parameter extractor (e.g. email in request body or path value).
 // Since reading request body drains it, for POST bodies we can handle it directly in the handlers,
 // but for header/query/IP params we can do it in the middleware, or we can parse the JSON once.
 // To keep handlers clean and request body readable, we can also perform rate limiting directly inside the HTTP Handlers for body-based fields (like email).

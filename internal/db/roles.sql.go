@@ -93,6 +93,7 @@ JOIN projects p ON p.id = upr.project_id
 JOIN roles r ON r.id = upr.role_id
 WHERE upr.user_id = $1
   AND upr.status = 'ACTIVE'
+  AND p.status = 'ACTIVE'
 `
 
 type GetUserProjectRolesRow struct {
